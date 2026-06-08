@@ -16,7 +16,6 @@ import traceback
 import time
 
 import numpy as np
-from numpy.typing import ScalarLike
 import cv2
 import pynwb
 from pynwb import NWBFile, NWBHDF5IO
@@ -29,8 +28,9 @@ from utils_project_specific_io import get_segment_ranges_samples, get_triggers
 from utils.nwb_utils import add_getitem_nwbseries
 from utils.video_manip import VideoFolder
 
+# ============================CONFIGS===========================================
 # whether to redo drawing the ROI
-REDO_ROI = True
+REDO_ROI = False
 # whether to redo calculating the LED intensities from all frames as a timeseries
 REDO_SYNCHSINGAL = True
 # whether to add a "marker" at the corner of the video frame. The "marker" is a dark patch that turns white upon detected airpuff onset.
@@ -38,12 +38,19 @@ REDO_SYNCHSINGAL = True
 ADD_MARKER = False
 
 # how to calculate threshold. Might need to edit this function for specific runs
-def CALC_THRESHOLD(timeseries1d: np.ndarray) -> ScalarLike:
+def CALC_THRESHOLD(timeseries1d: np.ndarray) -> float | np.float64:
+    """
+    Determine a threshold for the 1darray `timeseries1d` which stores putative intensity of LED over time.
+    When intensity goes below threshold, an airpuff might be triggered.
+    Might need to change how threshold is calculated for specific use case.
+    """
     # sync_th = (np.median(sync_signals) + np.min(sync_signals))/2
     # sync_th = (3*np.median(sync_signals) + np.min(sync_signals))/4
     # sync_th = (np.median(sync_signals) + np.percentile(sync_signals, 1))/2
     sync_th = np.percentile(timeseries1d, 1)
     return sync_th
+
+# ============================END CONFIGS=======================================
 
 def get_roi_from_video(video_obj, gui_desc):
     """
@@ -131,7 +138,7 @@ def parse_videos_one_segment(seg_vid_dir, puf_onset_frames, frames_before, frame
         except Exception as e:
             print(traceback.format_exc())
 
-def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, frames_before, frames_after, add_marker, run_number=None):
+def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, output_dirname, frames_before, frames_after, add_marker, run_number=None):
     """Parse peri-airpuff videos for all segments in one experiment(i.e. 1 day)"""
     nwb_path = os.path.join(exp_proc_dir, "converted.nwb")
     segment_beg_samples_json_path = os.path.join(exp_proc_dir, "begin_samples_dict.json")
@@ -148,8 +155,6 @@ def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, frames_before, frames
     segment_oi_range_dict = get_segment_ranges_samples(segment_beg_ind_lut, key_type="segment_dir")
     # puf_onset_frames_by_segment = OrderedDict()
     npuffs_by_seg = OrderedDict()
-    output_subdirname = "parsing"
-    output_dirname = os.path.join(exp_raw_dir, output_subdirname)
     os.makedirs(output_dirname, exist_ok=True)
     seg_viddirs = OrderedDict()
     # get ROIs from videos (manually label)
@@ -165,10 +170,10 @@ def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, frames_before, frames
         roi_done = False
     print(segment_oi_range_dict)
     for i_seg, seg_name in enumerate(segment_oi_range_dict):
-        if run_number:
-            run_num = int(re.search("run([0-9]+)", seg_name)[1])
-            if run_number != run_num:
-                continue
+        run_num = int(re.search("run([0-9]+)", seg_name)[1])
+        assert run_num == i_seg + 1
+        if run_number and (run_number != run_num):
+            continue
         seg_vid_dir = os.path.abspath(os.path.join(seg_name, os.pardir))
         seg_vid_fpath = list(filter(
             lambda x: x.endswith(".avi") or x.endswith(".mp4"),
@@ -195,10 +200,9 @@ def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, frames_before, frames
         puf_onset_inds_ephys = get_triggers(puf_series_np, refractory_period_samples=15000)
         n_puffs_in_seg = len(puf_onset_inds_ephys)
         npuffs_by_seg[seg_name] = n_puffs_in_seg
-        if run_number:
-            run_num = int(re.search("run([0-9]+)", seg_name)[1])
-            if run_number != run_num:
-                continue
+        run_num = int(re.search("run([0-9]+)", seg_name)[1])
+        if run_number and (run_number != run_num):
+            continue
         # excerpt the ROI from the videos and caculate the sync signal
         x, y, w, h = seg_rois[seg_name]
         seg_vid_dir = seg_viddirs[seg_name]
@@ -238,17 +242,18 @@ def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, frames_before, frames
             stable_duration_samples=stable_duration_samples,
             stable_duration_residency=stable_duration_residency
         )
-        puf_onset_frames_ledbryt = sync_signals[puf_onset_frames_segment]
         if len(puf_onset_frames_segment)>n_puffs_in_seg:
-            print("Warning: #puffs in segment led vid (%d) > number of puffs in Intan din (%d). Please inspect the intermediate plot for correctness" % (len(puf_onset_frames_segment), n_puffs_in_seg))
+            print("INFO [run%d]: #puffs in segment led vid (%d) > number of puffs in Intan din (%d). Please inspect the intermediate plot for correctness" % (run_num, len(puf_onset_frames_segment), n_puffs_in_seg))
             # option 1: take the n_puffs_in_seg instances with the largest sync_signal values
             # This is because usually the undesirable glitches have sharp changes (i.e. sharper intensity drop and therefore smaller signal)
+            # puf_onset_frames_ledbryt = sync_signals[puf_onset_frames_segment]
             # puf_onset_instance_inds = np.argsort(-puf_onset_frames_ledbryt)[:n_puffs_in_seg]  # sort by the sync signal value
             # option 2: take the first n_puffs_in_seg instances
             # puf_onset_instance_inds = np.arange(n_puffs_in_seg)  # take the first n_puffs_in_seg instances
             # puf_onset_frames_segment = np.sort(puf_onset_frames_segment[puf_onset_instance_inds])
+            # option 3 (current): do nothing and manually select afterwards.
         elif len(puf_onset_frames_segment)<n_puffs_in_seg:
-            print("Fatal: #puffs in segment led vid (%d) < number of puffs in Intan din (%d). Please inspect the intermediate plot for correctness" % (len(puf_onset_frames_segment), n_puffs_in_seg))
+            print("FATAL ERROR [run%d]: #puffs in segment led vid (%d) < number of puffs in Intan din (%d). Please inspect the intermediate plot for correctness" % (run_num, len(puf_onset_frames_segment), n_puffs_in_seg))
         plt.figure()
         plt.plot(sync_signals, color="k")
         plt.axhline(sync_th, color='orange', linestyle='--')
@@ -258,10 +263,9 @@ def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, frames_before, frames
         plt.xlabel("Frame index")
         plt.ylabel("Sync signal (mean pixel value in ROI)")
         plt.ylim(ymin, ymax)
-        plt.savefig(os.path.join(seg_vid_dir, "tmp_plsdelete_sync_signal.png"))
+        plt.savefig(os.path.join(ouput_dir_thisrun, "tmp_plsdelete_sync_signal.png"))
         plt.close()
         # continue
-        # TODO threshold for events - should obtain the same the number of airpuffs as recorded in Intan din.
         # assert len(puf_onset_frames_segment)==n_puffs_in_seg, "Number of puffs in segment (%d) does not match the number of puffs in Intan din (%d)" % (len(puf_onset_frames_segment), n_puffs_in_seg)
         parse_videos_one_segment(
             seg_vid_dir, puf_onset_frames_segment, frames_before, frames_after, 
@@ -279,4 +283,4 @@ if __name__ == "__main__":
     frames_before = 100
     frames_after  = 300
     add_marker = ADD_MARKER
-    parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, frames_before, frames_after, add_marker)
+    parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, pars_dst_dir, frames_before, frames_after, add_marker)
