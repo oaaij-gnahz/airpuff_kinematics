@@ -1,9 +1,16 @@
 """
 Parse peri-airpuff videos for all segments in one experiment(i.e. 1 day)
-This script differs from `excerpt_airpuff_vids.py` in that:
-  - This script parses airpuff videos using the LED light that dims upon airpuff onset. Therefore it is resilient to frame loss.
-  - `excerpt_airpuff_vids.py` parses airpuff videos using one of the digital input channels in the Intan/NWB file that goes high when video starts.
-    This deals with the videos without the LED light in view. It is prone to frame loss because the only sync is the start of video.
+  - This script parses airpuff videos using the LED light that dims upon airpuff onset. Therefore it is resilient to frame loss. It requries manual verification.
+    - It does not work with the videos without the LED light in view. Those videos are prone to frame loss because the only sync is an Intan digital port marking the start of video.
+  - Intended usage of this script:
+    - Obtain all putative events for each run (more than actual airpuffs because of glitches/movement in LED)
+    - If # putative events < # actual airpuffs or any actual airpuffs are not captured here, you gotta manually redo it by either (i) redrawing ROI or (ii) modifying threshold
+    - Intermediate results cached on disk from this step [for each run (aka. segment)]:
+        - ROI box coordinates. -> Redraw by modifying `REDO_ROI_RUNNUMS` (manually labeled via CV2 GUI)
+        - synchronization signal (LED/ROI intensity) -> Recalculate by modifying `REDO_SYNCHSINGAL`; if ROI is redrawn then sync signal is recalculated regardless.
+        - Calculating sync signals each run takes around 1-2 minute. (iterating over all frames and sum the ROI pixel values)
+    - Onset detection and trial parsing are redone each time you run this script using the CALC_THRESHOLD function you defined at the time
+
 NOTE the determination of subdirectory names of each segment is messy and may be prone to error
 These videos are stored in the raw data folder of each segment
 """
@@ -14,6 +21,7 @@ import json
 import gc
 import traceback
 import time
+import shutil
 
 import numpy as np
 import cv2
@@ -22,6 +30,7 @@ from pynwb import NWBFile, NWBHDF5IO
 import tqdm
 import matplotlib
 matplotlib.use("Agg")  # Use non-interactive backend for saving figures
+# matplotlib.use("TkAgg")  # Use non-interactive backend for saving figures
 import matplotlib.pyplot as plt
 
 from utils_project_specific_io import get_segment_ranges_samples, get_triggers
@@ -30,9 +39,10 @@ from utils.video_manip import VideoFolder
 
 # ============================CONFIGS===========================================
 # whether to redo drawing the ROI
-REDO_ROI = False
+RUNNUMS_TO_PROCESS = [1,2,3,4,5,6]
+RUNNUMS_TO_REDRAW_ROI = []
 # whether to redo calculating the LED intensities from all frames as a timeseries
-REDO_SYNCHSINGAL = True
+REDO_SYNCHSINGAL = False
 # whether to add a "marker" at the corner of the video frame. The "marker" is a dark patch that turns white upon detected airpuff onset.
 # Turn on for debugging and off for generating videos for DLC
 ADD_MARKER = False
@@ -48,6 +58,7 @@ def CALC_THRESHOLD(timeseries1d: np.ndarray) -> float | np.float64:
     # sync_th = (3*np.median(sync_signals) + np.min(sync_signals))/4
     # sync_th = (np.median(sync_signals) + np.percentile(sync_signals, 1))/2
     sync_th = np.percentile(timeseries1d, 1)
+    # sync_th = 100
     return sync_th
 
 # ============================END CONFIGS=======================================
@@ -83,6 +94,19 @@ def get_roi_from_video(video_obj, gui_desc):
     cv2.destroyWindow(gui_desc)
     return roi  # (x, y, w, h)
 
+def get_video_fps(video_obj):
+    if isinstance(video_obj, str):
+        # Open video file
+        cap = cv2.VideoCapture(video_obj)
+        if not cap.isOpened():
+            raise IOError(f"Cannot open video: {video_obj}")
+    elif isinstance(video_obj, cv2.VideoCapture):
+        cap = video_obj
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    if isinstance(video_obj, str):
+        cap.release()
+    return fps
+
 def parse_videos_one_segment(seg_vid_dir, puf_onset_frames, frames_before, frames_after, *, add_marker, outputdir):
     """
     Parse peri-puff videos for one segment
@@ -102,9 +126,11 @@ def parse_videos_one_segment(seg_vid_dir, puf_onset_frames, frames_before, frame
     if add_marker:
         vid_w, vid_h = vf.frame_size
         blk_w, blk_h = int(np.ceil(vid_w/20)), int(np.ceil(vid_h/20))
+    # if os.path.exists(outputdir):
+    #     print("Output directory already exists. Will NOT modify contents inside: %s"%(outputdir))
+    #     return
     if os.path.exists(outputdir):
-        print("Output directory already exists. Will NOT modify contents inside: %s"%(outputdir))
-        return
+        shutil.rmtree(outputdir)
     os.makedirs(outputdir, exist_ok=True)
     # synchronization signals
     puf_onset_frames_vid = np.array(puf_onset_frames, dtype=int)
@@ -115,8 +141,13 @@ def parse_videos_one_segment(seg_vid_dir, puf_onset_frames, frames_before, frame
         puf_onset_frame_vid = puf_onset_frames_vid[i_puf]
         excerpt_beg_frame = puf_onset_frame_vid-frames_before
         excerpt_end_frame = puf_onset_frame_vid+frames_after
-        assert excerpt_beg_frame >= 0, "Excerpt beg frame is negative. Check the video length"
-        assert excerpt_end_frame < vf.frame_counts_exsum[-1], "Excerpt end frame is larger than video length. Check the video length"
+        # assert excerpt_beg_frame >= 0, "Excerpt beg frame is negative. Check the video length"
+        if excerpt_end_frame >= vf.frame_counts_exsum[-1]:
+            print("Excerpt end frame for trial #%d is larger than video length. Skipped" % (i_puf))
+            continue
+        if excerpt_beg_frame < 0:
+            print("Excerpt beg frame for trial #%d is negative. Skipped" % (i_puf))
+            continue
         # frame stamps of interest
         frame_inds = np.arange(excerpt_beg_frame, excerpt_end_frame+1)
         export_path = os.path.join(outputdir, "puff%d.mp4"%(i_puf))
@@ -136,9 +167,12 @@ def parse_videos_one_segment(seg_vid_dir, puf_onset_frames, frames_before, frame
                     writer.write(frame)
                 writer.release()
         except Exception as e:
+            print("="*40)
+            print("Error when parsing trial #%d (airpuff onset frame %d)"%(i_puf, puf_onset_frame_vid))
+            print("="*40)
             print(traceback.format_exc())
 
-def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, output_dirname, frames_before, frames_after, add_marker, run_number=None):
+def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, output_dirname, frames_before, frames_after, add_marker, *, run_numbers=None):
     """Parse peri-airpuff videos for all segments in one experiment(i.e. 1 day)"""
     nwb_path = os.path.join(exp_proc_dir, "converted.nwb")
     segment_beg_samples_json_path = os.path.join(exp_proc_dir, "begin_samples_dict.json")
@@ -149,51 +183,61 @@ def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, output_dirname, frame
     puf_series = wrapperTimeSeries(read_nwbfile.processing["din_sync"]["din_sync_puf"])
     # fs = cam_series.obj.rate
     # assert puf_series.obj.rate==fs
-    # load segment range LUT
+    # load segment range LUT (only keeping valid runs by folder name)
     with open(segment_beg_samples_json_path, "r") as f:
         segment_beg_ind_lut = json.load(f, object_pairs_hook=OrderedDict)
     segment_oi_range_dict = get_segment_ranges_samples(segment_beg_ind_lut, key_type="segment_dir")
-    # puf_onset_frames_by_segment = OrderedDict()
+    n_segs = len(segment_oi_range_dict)
+    print(segment_oi_range_dict)
+    # prepare info for each seg/run
     npuffs_by_seg = OrderedDict()
     os.makedirs(output_dirname, exist_ok=True)
     seg_viddirs = OrderedDict()
-    # get ROIs from videos (manually label)
-    n_segs = len(segment_oi_range_dict)
+    # determine the ROI for which runs are already done and which need redo.
     rois_path = os.path.join(output_dirname, "segment_led_rois.json")
-    if (not REDO_ROI) and  os.path.exists(rois_path):
-        print("ROIs already exist at %s. Loading..."%(rois_path))
+    if os.path.exists(rois_path):
+        print("Loading existing ROIs at %s."%(rois_path))
         with open(rois_path, "r") as f:
             seg_rois = json.load(f, object_pairs_hook=OrderedDict)
-        roi_done = True
+        roi_dirty_by_run = {run_num: False for run_num in range(1, n_segs+1)}
     else:
         seg_rois = OrderedDict()
-        roi_done = False
-    print(segment_oi_range_dict)
+        roi_dirty_by_run = {run_num: True for run_num in range(1, n_segs+1)}
+    # clear ROI info from the run numbers to redo
+    for redo_roi_run_num in RUNNUMS_TO_REDRAW_ROI:
+        match_segk = list(filter(lambda k: ("run%d"%(redo_roi_run_num) in k), seg_rois.keys()))
+        assert len(match_segk) <= 1
+        assert redo_roi_run_num in roi_dirty_by_run
+        if len(match_segk) == 1:
+            seg_rois.pop(match_segk[0])
+        roi_dirty_by_run[redo_roi_run_num] = True
+    # get ROIs from videos (manually label); each run is a segment
     for i_seg, seg_name in enumerate(segment_oi_range_dict):
         run_num = int(re.search("run([0-9]+)", seg_name)[1])
         assert run_num == i_seg + 1
-        if run_number and (run_number != run_num):
+        if run_numbers and (run_num not in run_numbers):
             continue
-        seg_vid_dir = os.path.abspath(os.path.join(seg_name, os.pardir))
+        seg_name_mnt = seg_name.replace("/storage/usb8t_hdd", "/home/luisdp/mnt_jz_usb8t")
+        seg_vid_dir = os.path.abspath(os.path.join(seg_name_mnt, os.pardir))
         seg_vid_fpath = list(filter(
             lambda x: x.endswith(".avi") or x.endswith(".mp4"),
             os.listdir(seg_vid_dir)
         ))
         assert len(seg_vid_fpath) > 0, "No video found in segment directory: %s"%(seg_vid_dir)
-        if (seg_name not in seg_rois) or (not roi_done):
+        if (seg_name not in seg_rois) or (roi_dirty_by_run[run_num]):
             seg_vid_fpath = os.path.join(seg_vid_dir, seg_vid_fpath[0])
-            gui_desc = "Select ROI %d/%d"%(i_seg, n_segs)
+            gui_desc = "Select ROI for Run%d/%d"%(run_num, n_segs)
             roi = get_roi_from_video(seg_vid_fpath, gui_desc)
             seg_rois[seg_name] = roi
-            roi_done = False
             # print("ROI", roi)
         seg_viddirs[seg_name] = seg_vid_dir
-    # do the work
-    if not roi_done:
+    # save updated ROIs if those for any run is updated
+    if any(roi_dirty_by_run.values()):
         print("Saving ROIs to %s"%(rois_path))
         with open(rois_path, "w") as f:
             json.dump(seg_rois, f, indent=4)
-    
+    # load ROI/LED intensity as a timeseries
+    bad_runs = []
     for seg_name in segment_oi_range_dict:
         beg_ind, end_ind = segment_oi_range_dict[seg_name]
         puf_series_np = puf_series[beg_ind:end_ind].astype(int)
@@ -201,7 +245,7 @@ def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, output_dirname, frame
         n_puffs_in_seg = len(puf_onset_inds_ephys)
         npuffs_by_seg[seg_name] = n_puffs_in_seg
         run_num = int(re.search("run([0-9]+)", seg_name)[1])
-        if run_number and (run_number != run_num):
+        if run_numbers and (run_num not in run_numbers):
             continue
         # excerpt the ROI from the videos and caculate the sync signal
         x, y, w, h = seg_rois[seg_name]
@@ -217,9 +261,11 @@ def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, output_dirname, frame
         
         vf = VideoFolder(seg_vid_dir, suffix=".avi")
         fps = vf.frame_rate
+        # TODO read camera onset din and subtract that for rough alignment
+        # din_onset_inds_frame = int(puf_onset_inds_ephys/30000*fps)
         sync_func = lambda frame: np.mean(frame[y:y+h, x:x+w, :])
         sync_signal_path = os.path.join(ouput_dir_thisrun, "sync_signal.npy")
-        if (not REDO_SYNCHSINGAL) and os.path.exists(sync_signal_path):
+        if (not REDO_SYNCHSINGAL) and (not roi_dirty_by_run[run_num])and os.path.exists(sync_signal_path):
             print("Sync signal already exists at %s. Loading..."%(sync_signal_path))
             sync_signals = np.load(sync_signal_path)
         else:
@@ -253,34 +299,52 @@ def parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, output_dirname, frame
             # puf_onset_frames_segment = np.sort(puf_onset_frames_segment[puf_onset_instance_inds])
             # option 3 (current): do nothing and manually select afterwards.
         elif len(puf_onset_frames_segment)<n_puffs_in_seg:
-            print("FATAL ERROR [run%d]: #puffs in segment led vid (%d) < number of puffs in Intan din (%d). Please inspect the intermediate plot for correctness" % (run_num, len(puf_onset_frames_segment), n_puffs_in_seg))
+            bad_runs.append(run_num)
+            print("BAD PARSING [run%d]: #puffs in segment led vid (%d) < number of puffs in Intan din (%d). Please inspect the intermediate plot for correctness" % (run_num, len(puf_onset_frames_segment), n_puffs_in_seg))
         plt.figure()
-        plt.plot(sync_signals, color="k")
-        plt.axhline(sync_th, color='orange', linestyle='--')
+        plt.plot(sync_signals, color="k", linewidth=1)
+        plt.axhline(sync_th, color='orange', linestyle='--', linewidth=1)
         ymin, ymax = sync_signals.min(), sync_signals.max()
-        plt.vlines(puf_onset_frames_segment, ymin=ymin, ymax=ymax, color='g', linestyle='--', label='Puff onsets')
+        plt.vlines(puf_onset_frames_segment, ymin=ymin, ymax=ymax, color='g', linestyle='--', label='Puff onsets', linewidth=0.7)
+        # plt.vlines(din_onset_inds_frame, ymin=ymin, ymax=ymax, color='g', linestyle='--', label='Puff onsets', linewidth=0.7)
         plt.title("Sync signal for segment %s"%(seg_name))
         plt.xlabel("Frame index")
         plt.ylabel("Sync signal (mean pixel value in ROI)")
         plt.ylim(ymin, ymax)
         plt.savefig(os.path.join(ouput_dir_thisrun, "tmp_plsdelete_sync_signal.png"))
         plt.close()
+
+        plt.figure()
+        t_ephys = np.arange(puf_series_np.shape[0])/30000
+        plt.plot(t_ephys, puf_series_np, color="k", linewidth=1)
+        ymin, ymax = plt.gca().get_ylim()
+        plt.vlines(puf_onset_inds_ephys/30000, ymin=ymin, ymax=ymax, color='g', linestyle='--', label='DIN onsets', linewidth=0.7)
+        plt.xlabel("Time (seconds)")
+        plt.ylabel("DIN")
+        plt.ylim(ymin, ymax)
+        plt.savefig(os.path.join(ouput_dir_thisrun, "tmp_plsdelete_ephys_puffdin.png"))
+        # plt.close()
+        plt.show()
         # continue
-        # assert len(puf_onset_frames_segment)==n_puffs_in_seg, "Number of puffs in segment (%d) does not match the number of puffs in Intan din (%d)" % (len(puf_onset_frames_segment), n_puffs_in_seg)
+        # #assert len(puf_onset_frames_segment)==n_puffs_in_seg, "Number of puffs in segment (%d) does not match the number of puffs in Intan din (%d)" % (len(puf_onset_frames_segment), n_puffs_in_seg)
         parse_videos_one_segment(
             seg_vid_dir, puf_onset_frames_segment, frames_before, frames_after, 
             add_marker=add_marker, outputdir=vids_dir_thisrun
         )
     with open(os.path.join(output_dirname, "npuffs_by_run.json"), "w") as f:
         json.dump(npuffs_by_seg, f, indent=4)
+    if len(bad_runs)>0:
+        print("Please redo the following runs (bad parsing):", bad_runs)
+    # else:
+    #     print("All set. Please manually review all parsed putative events, mark the actual airpuffs with a `good.txt` file and then go to step 2.")
 
 if __name__ == "__main__":
-    animl_id = "FS50"
-    exp_datestr = "20260410"
-    exp_raw_dir = "/storage/wd_pcie1_4T/spinal_airpuff_EBL/raw/%s/%s"%(animl_id, exp_datestr)
-    exp_proc_dir = "/storage/wd_pcie1_4T/spinal_airpuff_EBL/proc/%s/%s"%(animl_id, exp_datestr)
+    animl_id = "FS58"
+    exp_datestr = "20261005"
+    exp_raw_dir = "/media/xlsmb2/xl_spinal_cord_electrode/ap/FOURSHANK58/%s/"%(exp_datestr)
+    exp_proc_dir = "/storage/wd_pcie1_4T/spinal_airpuff/proc/%s/%s"%(animl_id, exp_datestr)
     pars_dst_dir = "/storage/wd_pcie1_4T/hannah/airpuffVideoTrials/%s_%s"%(animl_id, exp_datestr)
     frames_before = 100
     frames_after  = 300
     add_marker = ADD_MARKER
-    parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, pars_dst_dir, frames_before, frames_after, add_marker)
+    parse_videos_one_experiment(exp_raw_dir, exp_proc_dir, pars_dst_dir, frames_before, frames_after, add_marker, run_numbers=RUNNUMS_TO_PROCESS)

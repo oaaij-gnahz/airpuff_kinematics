@@ -16,6 +16,8 @@ def _lazy_read_videos_in_folder(foldername, suffix):
     frame_height = None
     for vf in videofiles_full:
         cap = cv2.VideoCapture(vf)
+        if not cap.isOpened():
+            raise ValueError("Cannot open file %s"%(vf))
         videos.append(cap)
         
         this_fps = cap.get(cv2.CAP_PROP_FPS)
@@ -35,8 +37,19 @@ def _lazy_read_videos_in_folder(foldername, suffix):
             frame_height = this_height
         elif frame_height != this_height:
             raise AssertionError("Frame height not consistent")
-        
-        frame_counts.append(int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+
+        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if frame_count == 0:
+            print("WANRING: cannot get frame count for video; manually counting (slow)")
+            while True:
+                success = cap.grab()
+                if not success:
+                    break
+                frame_count += 1
+        frame_counts.append(frame_count)
+
+        print(vf)
+        print(frame_count)
 
     return videos, frame_counts, frame_rate, (int(frame_width), int(frame_height)), videofiles_full
 
@@ -62,7 +75,9 @@ class VideoFolder():
         self.frame_counts = frame_counts
         self.frame_rate = frame_rate
         self.frame_size = frame_size
-        print("Frame size:", self.frame_size)
+        print("VideoFolder -", foldername)
+        print("VideoFolder - Frame size:", self.frame_size)
+        print("VideoFolder - Frame counts:", self.frame_counts)
     
     def __del__(self):
         for cap in self.caps:
@@ -80,6 +95,8 @@ class VideoFolder():
     
     def export_continous_frames(self, frame_ibeg, frame_iend, export_path):
         """ Include both `frame_ibeg` and `frame_iend`"""
+        if frame_ibeg < 0 or frame_iend >= self.frame_counts_exsum[-1] or frame_ibeg > frame_iend:
+            raise ValueError("Invalid frame range [%d, %d] for a video with %d frames in total"%(frame_ibeg, frame_iend, self.frame_counts_exsum[-1]))
         video_ibeg = np.searchsorted(self.frame_counts_exsum, frame_ibeg, side="right")-1
         video_iend = np.searchsorted(self.frame_counts_exsum, frame_iend, side="right")-1
         if export_path is not None:
@@ -137,6 +154,10 @@ class VideoFolder():
         video_ibeg = np.searchsorted(self.frame_counts_exsum, frame_ibeg, side="right")-1
         video_iend = np.searchsorted(self.frame_counts_exsum, frame_iend, side="right")-1
         res_list = []
+        if (video_ibeg < 0) or (video_ibeg >= len(self.caps)):
+            print(f"INFO: Reading {frame_ibeg} to {frame_iend}.")
+            print("INFO: frame_counts_exsum:", self.frame_counts_exsum)
+            raise ValueError("Video index %d is bad for folder with %d videos" % (video_ibeg, len(self.caps)))
         if video_ibeg == video_iend:
             rel_frame_ibeg = frame_ibeg - self.frame_counts_exsum[video_ibeg]
             rel_frame_iend = frame_iend - self.frame_counts_exsum[video_iend]

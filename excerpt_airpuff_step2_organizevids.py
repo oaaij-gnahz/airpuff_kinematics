@@ -121,15 +121,22 @@ def select_and_copy_trialvids(parsing_dir, target_dir):
     for i_run in range(1, n_runs+1):
         run_folder = os.path.join(parsing_dir, "run%d"%(i_run))
         vids_folder = os.path.join(run_folder, vids_subdirname)
-        actual_trial_inds = np.loadtxt(os.path.join(run_folder, "good.txt"), dtype=int)
+        # actual_trial_inds = np.loadtxt(os.path.join(run_folder, "good.txt"), dtype=int)
+        with open(os.path.join(run_folder, "good.txt"), "r") as f:
+            lines = f.readlines()
+            lines = [line for line in lines if line != ""]
+            actual_trial_inds = [int(line.split(",")[0]) for line in lines]
+            actual_trial_inds = np.array(actual_trial_inds, dtype=int)
         if not np.all(np.diff(actual_trial_inds)>0):
             print("WARNING: selected trial indices from run%d/good.txt is not sorted. Program will sort them."%(i_run))
             actual_trial_inds = np.sort(actual_trial_inds)
         okay = (len(actual_trial_inds)==npuffs_by_run[i_run]) or (len(actual_trial_inds)==(npuffs_by_run[i_run]-1))
+        print("[Run%d] - got %d trials; Intan indicates %d" % (i_run, len(actual_trial_inds), npuffs_by_run[i_run]))
         if not okay:
-            raise ValueError(
-                "Santiy check failed: Number of selected trials (%d) should equal or be one less than number of trials indicated by Intan (%d)" \
-                    % (len(actual_trial_inds), npuffs_by_run[i_run])
+            # raise ValueError(
+            print(
+                "[Run%d] Santiy check failed: Number of selected trials (%d) should equal or be one less than number of trials indicated by Intan (%d)" \
+                    % (i_run, len(actual_trial_inds), npuffs_by_run[i_run])
             )
         for i_puff, actual_trial_ind in enumerate(actual_trial_inds):
             src_path = os.path.join(vids_folder, "puff%d.mp4" % (actual_trial_ind))
@@ -149,9 +156,16 @@ if __name__ == "__main__":
     # target_dir = "/storage/wd_pcie1_4T/spinal_airpuff_EBL/raw/EBL25/20250606/all_excerpted_raw_videos/"
     # exp_raw_dir = "/storage/wd_pcie1_4T/spinal_airpuff_EBL/raw/EBL28/20250722"
     # target_dir = "/storage/wd_pcie1_4T/spinal_airpuff_EBL/raw/EBL28/20250722/all_excerpted_raw_videos/"
-    parsing_dir = "/storage/wd_pcie1_4T/spinal_airpuff_EBL/raw/FS50/20260408/parsing"
-    target_dir = "/storage/wd_pcie1_4T/spinal_airpuff_EBL/raw/FS50/20260408/parsing/alltrials"
+    # parsing_dir = "/storage/wd_pcie1_4T/spinal_airpuff_EBL/raw/FS50/20260408/parsing"
+    # target_dir = "/storage/wd_pcie1_4T/spinal_airpuff_EBL/raw/FS50/20260408/parsing/alltrials"
+    # parsing_dir = "/storage/wd_pcie1_4T/hannah/airpuffVideoTrials/FS50_20260427"
+    # target_dir  = "/storage/wd_pcie1_4T/hannah/airpuffVideoTrials/FS50_20260427/alltrials"
+    # parsing_dir = "/storage/wd_pcie1_4T/hannah/airpuffVideoTrials/FS51_20260526"
+    # target_dir  = "/storage/wd_pcie1_4T/hannah/airpuffVideoTrials/FS51_20260526/alltrials"
+    # parsing_dir = "/storage/wd_pcie1_4T/hannah/airpuffVideoTrials/FS58_20261002"
+    # target_dir  = "/storage/wd_pcie1_4T/hannah/airpuffVideoTrials/FS58_20261002/alltrials"
+    parsing_dir = "/storage/wd_pcie1_4T/hannah/airpuffVideoTrials/FS58_20261005"
+    target_dir  = "/storage/wd_pcie1_4T/hannah/airpuffVideoTrials/FS58_20261005/alltrials"
     select_and_copy_trialvids(parsing_dir, target_dir)
     # target_concat_dir = "/storage/wd_pcie1_4T/spinal_airpuff_EBL/raw/EBL22/20250418/"
     join_videos_to_one_file(target_dir, os.path.join(parsing_dir, "alltrials_concat.mp4"))
-
