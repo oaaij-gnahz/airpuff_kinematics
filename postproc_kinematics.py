@@ -28,6 +28,7 @@ from matplotlib.lines import Line2D
 from matplotlib.colors import TwoSlopeNorm
 import tqdm
 from PIL import Image, ImageDraw
+from utils.dlc_quality import get_dlc_quality_module
 # from umap import UMAP
 from sklearn.decomposition import PCA
 from sklearn.cluster import KMeans
@@ -396,7 +397,7 @@ def select_trials_getmask(keypoints, timestamps):
     bsl_std_thresh = np.mean(bsl_stds, axis=0, keepdims=True) + np.std(bsl_stds, axis=0, keepdims=True) # (1, 1, n_bodyparts, 2) 2 stds of the baseline stds
     trial_keep_mask = np.all(bsl_stds < bsl_std_thresh, axis=(1, 2, 3))  # (n_trials,)
     n_trials_kept = np.sum(trial_keep_mask)
-    print(f"Keeping {n_trials_kept} out of {n_trials} trials based on baseline stds.")
+    print(f"Keeping {n_trials_kept}/{n_trials} trials based on baseline stds.")
     return trial_keep_mask
     # baseline correction
     # keypoints -= bsl_means

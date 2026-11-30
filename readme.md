@@ -16,6 +16,26 @@ __Step 1.2__ Manually annotate valid trials.
 
 __Step 2__ Re-organize files
   - Specify paths as parameters in `excerpt_airpuff_step2_organizevids.py`, then run it.
+## Run inference
+  - Actually, use the better trained DLC model; step3 code is obsolete.
 
 ## Kinematic analysis
-Coming up.
+- `postproc_kinematics_new.py`
+  - Visualize stick plots for each trial.
+  - Filter trials for confident enought DLC results.
+  - Quantify baseline activity. Remove trials with excessive baseline activity.
+  - Calcualte bodypart excursions trial by trial.
+    - Use the frame XY coordinates directly read from DLC. Therefore Y is flipped (larger Y means lower); not a standard Cartesian
+    - Right now, with `[knee, ankle, MTP, toe]` ordering in the keypoint axis, the joint angle has the following interpretation:
+      - Ranges from -180 to 180 in degrees.
+      - Positive angle means dorsiflextion; negative means plantarflexion
+      - 180 or -180 means extended; the smaller the angle, the more flexion.
+- `postproc_kinematics.py`
+  - Contains core util functions; don't run as main.
+# (Ignore these) Sessions to execute video extraction on
+FS50-20260410 (Step 1.1 done; ignore run1 for now.)
+FS50-20260427
+FS49-20260402
+FS49-20260406
+FS46-20260219
+FS46-20260226
